@@ -79,7 +79,17 @@ namespace CityBuilder.Managers
             gridSystem.Initialize(gridWidth, gridHeight);
             roadSystem.Initialize(gridSystem);
             coverageSystem.Initialize(gridSystem, roadSystem);
-            economySystem.Initialize(gridSystem, startingMoney);
+
+            if (timeSystem != null)
+            {
+                economySystem.Initialize(gridSystem, timeSystem, startingMoney);
+            }
+            else
+            {
+                economySystem.Initialize(gridSystem, startingMoney);
+                Debug.LogWarning("TimeSystem 为空，EconomySystem 可能无法正确判断结算日期");
+            }
+
             populationSystem.Initialize(gridSystem);
             pollutionSystem.Initialize(gridSystem);
             happinessSystem.Initialize(gridSystem, populationSystem, pollutionSystem);
@@ -120,7 +130,15 @@ namespace CityBuilder.Managers
             pollutionSystem.UpdatePollution();
             happinessSystem.UpdateHappiness();
 
-            economySystem.DailyUpdate();
+            bool settlementSuccess = economySystem.TryDailySettlement();
+            if (settlementSuccess)
+            {
+                Debug.Log($"[GameManager] 日期 {timeSystem.GetDateString()} 结算完成");
+            }
+            else
+            {
+                Debug.Log($"[GameManager] 日期 {timeSystem.GetDateString()} 未执行结算（可能已结算）");
+            }
 
             eventSystem.CheckForEvents();
 
@@ -308,9 +326,14 @@ namespace CityBuilder.Managers
             timeSystem.year = data.year;
             timeSystem.timeSpeed = data.timeSpeed;
             timeSystem.isPaused = data.isPaused;
+
+            timeSystem.ForceResetProcessedMarker();
+
             economySystem.money = data.money;
             economySystem.totalTaxRevenue = data.taxRevenue;
             economySystem.totalMaintenanceCosts = data.maintenanceCosts;
+
+            economySystem.ForceResetSettlementMarker();
 
             foreach (var buildingData in data.buildings)
             {

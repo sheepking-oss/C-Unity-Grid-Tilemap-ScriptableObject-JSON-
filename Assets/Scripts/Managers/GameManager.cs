@@ -79,7 +79,17 @@ namespace CityBuilder.Managers
             gridSystem.Initialize(gridWidth, gridHeight);
             roadSystem.Initialize(gridSystem);
             coverageSystem.Initialize(gridSystem, roadSystem);
-            economySystem.Initialize(gridSystem, startingMoney);
+
+            if (timeSystem != null)
+            {
+                economySystem.Initialize(gridSystem, timeSystem, startingMoney);
+            }
+            else
+            {
+                economySystem.Initialize(gridSystem, startingMoney);
+                Debug.LogWarning("TimeSystem 为空，EconomySystem 可能无法正确判断结算日期");
+            }
+
             populationSystem.Initialize(gridSystem);
             pollutionSystem.Initialize(gridSystem);
             happinessSystem.Initialize(gridSystem, populationSystem, pollutionSystem);
@@ -111,7 +121,7 @@ namespace CityBuilder.Managers
 
         private void OnDayChanged()
         {
-            roadSystem.UpdateRoadConnections();
+            roadSystem.UpdateRoadConnectionsIfDirty();
             coverageSystem.UpdateAllCoverage();
 
             buildingSystem.UpdateBuildings();
@@ -120,7 +130,15 @@ namespace CityBuilder.Managers
             pollutionSystem.UpdatePollution();
             happinessSystem.UpdateHappiness();
 
-            economySystem.DailyUpdate();
+            bool settlementSuccess = economySystem.TryDailySettlement();
+            if (settlementSuccess)
+            {
+                Debug.Log($"[GameManager] 日期 {timeSystem.GetDateString()} 结算完成");
+            }
+            else
+            {
+                Debug.Log($"[GameManager] 日期 {timeSystem.GetDateString()} 未执行结算（可能已结算）");
+            }
 
             eventSystem.CheckForEvents();
 
@@ -140,15 +158,53 @@ namespace CityBuilder.Managers
         private void OnBuildingPlaced(BuildingInstance building, Vector2IntData position)
         {
             Debug.Log($"建筑已放置: {building.BuildingData?.buildingName} 在 {position}");
-            roadSystem.UpdateRoadConnections();
+
+            if (building.BuildingData.buildingType == BuildingType.Road)
+            {
+                roadSystem.MarkDirty();
+                roadSystem.UpdateRoadConnections();
+            }
+            else
+            {
+                bool wasConnected = building.isConnectedToRoad;
+                bool isConnected = roadSystem.IsBuildingAdjacentToRoad(building);
+                building.isConnectedToRoad = isConnected;
+
+                if (isConnected != wasConnected)
+                {
+                    if (isConnected)
+                    {
+                        Debug.Log($"[GameManager] 新放置的建筑 {building.BuildingData?.buildingName} 已连接到道路");
+                    }
+                    else
+                    {
+                        Debug.Log($"[GameManager] 新放置的建筑 {building.BuildingData?.buildingName} 未连接到道路");
+                    }
+                }
+            }
+
             coverageSystem.UpdateAllCoverage();
         }
 
         private void OnBuildingRemoved(BuildingInstance building)
         {
             Debug.Log($"建筑已移除: {building.BuildingData?.buildingName}");
-            roadSystem.UpdateRoadConnections();
-            coverageSystem.UpdateAllCoverage();
+
+            if (building.BuildingData.buildingType == BuildingType.Road)
+            {
+                Vector2IntData removedPos = building.position;
+
+                roadSystem.MarkDirty();
+                roadSystem.UpdateRoadConnections();
+
+                roadSystem.RefreshBuildingConnectionsInArea(removedPos, 5f);
+
+                coverageSystem.UpdateAllCoverage();
+            }
+            else
+            {
+                coverageSystem.UpdateAllCoverage();
+            }
         }
 
         private void OnBuildingUpgraded(BuildingInstance building)
@@ -308,9 +364,14 @@ namespace CityBuilder.Managers
             timeSystem.year = data.year;
             timeSystem.timeSpeed = data.timeSpeed;
             timeSystem.isPaused = data.isPaused;
+
+            timeSystem.ForceResetProcessedMarker();
+
             economySystem.money = data.money;
             economySystem.totalTaxRevenue = data.taxRevenue;
             economySystem.totalMaintenanceCosts = data.maintenanceCosts;
+
+            economySystem.ForceResetSettlementMarker();
 
             foreach (var buildingData in data.buildings)
             {
@@ -333,11 +394,49 @@ namespace CityBuilder.Managers
                 }
             }
 
+            roadSystem.MarkDirty();
+            roadSystem.UpdateRoadConnections();
+
             eventSystem.LoadEvents(data.recentEvents);
             statisticsSystem.LoadStatistics(data.dailyStatistics);
 
+            roadSystem.ForceRefreshAllBuildingConnections();
+            coverageSystem.UpdateAllCoverage();
+        }
+
+        public void ForceRefreshRoadNetwork()
+        {
+            roadSystem.MarkDirty();
             roadSystem.UpdateRoadConnections();
             coverageSystem.UpdateAllCoverage();
+            Debug.Log("[GameManager] 已强制刷新路网和覆盖系统");
+        }
+
+        public bool IsBuildingFunctional(BuildingInstance building)
+        {
+            if (building == null) return false;
+            return building.IsFunctional();
+        }
+
+        public string GetBuildingStatusDebugInfo(BuildingInstance building)
+        {
+            if (building == null || building.BuildingData == null)
+                return "无效的建筑";
+
+            string status = building.IsFunctional() ? "正常运行" : "已停用";
+            string roadStatus = building.isConnectedToRoad ? "已连接" : "未连接";
+            string powerStatus = building.hasElectricity ? "已供电" : "未供电";
+            string waterStatus = building.hasWater ? "已供水" : "未供水";
+
+            return $"建筑: {building.BuildingData.buildingName}\n" +
+                   $"状态: {status}\n" +
+                   $"道路: {roadStatus}\n" +
+                   $"电力: {powerStatus}\n" +
+                   $"供水: {waterStatus}\n" +
+                   $"人口: {building.currentPopulation}\n" +
+                   $"工人: {building.currentWorkers}\n" +
+                   $"幸福度: {building.happiness:F1}\n" +
+                   $"污染: {building.localPollution:F1}";
         }
     }
 }
